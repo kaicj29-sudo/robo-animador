@@ -71,41 +71,90 @@ def modelos(tipo):
     return cands[:4] + ['gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash']
 
 
+def _espera_429(txt):
+    """Erro 429 do Google: devolve quantos segundos esperar (limite por minuto) ou None (cota do dia / modelo sem cota grátis)."""
+    if re.search(r'PerDay|per day|limit: ?0\b', txt, re.I):
+        return None
+    m = re.search(r'retryDelay"?:\s*"?(\d+)', txt)
+    return min(int(m.group(1)) + 2, 45) if m else 20
+
+
+def _json_do_texto(txt):
+    txt = re.sub(r'^```(?:json)?|```$', '', txt.strip(), flags=re.M).strip()
+    try:
+        return json.loads(txt)
+    except Exception:  # noqa: BLE001
+        a, b = txt.find('{'), txt.rfind('}')
+        return json.loads(txt[a:b + 1])
+
+
+def cf_texto(prompt):
+    """Plano B da história: modelo de texto da Cloudflare (usa a mesma chave das imagens, cota própria)."""
+    conta, token = env('CF_ACCOUNT_ID'), env('CF_API_TOKEN')
+    if not (conta and token):
+        raise RuntimeError('sem Cloudflare')
+    ultimo = None
+    for modelo in ('@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/meta/llama-3.1-8b-instruct-fast'):
+        corpo = {'messages': [{'role': 'system', 'content': 'Você escreve roteiros em português do Brasil e responde APENAS com um objeto JSON válido, sem texto antes ou depois.'},
+                              {'role': 'user', 'content': prompt}], 'max_tokens': 3500, 'temperature': 0.9}
+        try:
+            bruto, _ = http(f'https://api.cloudflare.com/client/v4/accounts/{conta}/ai/run/{modelo}', corpo,
+                            {'Authorization': f'Bearer {token}', 'Content-Type': 'application/json'}, timeout=120)
+            r = json.loads(bruto).get('result') or {}
+            resp = r.get('response')
+            return resp if isinstance(resp, dict) else _json_do_texto(str(resp))
+        except urllib.error.HTTPError as e:
+            ultimo = f'{modelo}: HTTP {e.code} {e.read().decode(errors="replace")[:150].replace(conta, "<conta>")}'
+        except Exception as e:  # noqa: BLE001
+            ultimo = f'{modelo}: {e}'
+        log('   plano B:', ultimo)
+    raise RuntimeError(str(ultimo))
+
+
 def gemini_texto(prompt):
     if IDIOMA == 'en':
         prompt += REGRA_EN
     corpo = {'contents': [{'parts': [{'text': prompt}]}], 'generationConfig': {'temperature': 1.0, 'responseMimeType': 'application/json'}}
-    if not env('GEMINI_API_KEY'):
-        raise RuntimeError('A chave da IA do Google não está no robô. Abra o app > Conta > Ligar o robô e cole a chave de novo.')
     ultimo, cota, inicio = None, 0, time.time()
-    for modelo in list(dict.fromkeys(modelos('texto')))[:5]:
-        for t in range(2):
-            if time.time() - inicio > 420:   # no máximo 7 min nessa etapa
+    if env('GEMINI_API_KEY'):
+        # os modelos estáveis (2.5) têm mais cota grátis: vêm primeiro
+        lista = list(dict.fromkeys(['gemini-2.5-flash', 'gemini-2.5-flash-lite'] + modelos('texto')))[:6]
+        for modelo in lista:
+            for t in range(3):
+                if time.time() - inicio > 300:
+                    break
+                try:
+                    bruto, _ = http(f'{GEM}/{modelo}:generateContent', corpo, {'Content-Type': 'application/json', 'x-goog-api-key': env('GEMINI_API_KEY')}, timeout=90)
+                    d = json.loads(bruto)
+                    return json.loads(''.join(p.get('text', '') for p in d['candidates'][0]['content']['parts']))
+                except urllib.error.HTTPError as e:
+                    txt = e.read().decode(errors='replace')
+                    ultimo = f'{modelo}: HTTP {e.code} {txt[:200]}'
+                    log('  ', ultimo)
+                    if e.code in (400, 401, 403) and re.search(r'API.?key|PERMISSION|invalid', txt, re.I):
+                        cota = -1; break
+                    if e.code == 429:
+                        espera = _espera_429(txt)
+                        if espera is None:
+                            cota += 1; break          # cota do dia desse modelo: próximo modelo
+                        time.sleep(espera); continue  # limite por minuto: espera e tenta de novo
+                    if e.code in (500, 503):
+                        time.sleep(8 * (t + 1)); continue
+                    break
+                except Exception as e:  # noqa: BLE001
+                    ultimo = f'{modelo}: {e}'; log('  ', ultimo); time.sleep(3)
+            if cota == -1 or time.time() - inicio > 300:
                 break
-            try:
-                bruto, _ = http(f'{GEM}/{modelo}:generateContent', corpo, {'Content-Type': 'application/json', 'x-goog-api-key': env('GEMINI_API_KEY')}, timeout=90)
-                d = json.loads(bruto)
-                return json.loads(''.join(p.get('text', '') for p in d['candidates'][0]['content']['parts']))
-            except urllib.error.HTTPError as e:
-                txt = e.read().decode(errors='replace')
-                ultimo = f'{modelo}: HTTP {e.code} {txt[:200]}'
-                log('  ', ultimo)
-                if e.code in (400, 401, 403) and re.search(r'API.?key|PERMISSION|invalid', txt, re.I):
-                    raise RuntimeError('A chave da IA do Google foi recusada. Crie uma chave nova no Google AI Studio e cole no app (Conta > Ligar o robô).')
-                if e.code == 429:
-                    cota += 1
-                    break   # cota desse modelo acabou: tenta o próximo sem esperar
-                if e.code in (500, 503):
-                    time.sleep(8 * (t + 1)); continue
-                break
-            except Exception as e:  # noqa: BLE001
-                ultimo = f'{modelo}: {e}'; log('  ', ultimo); time.sleep(3)
-        else:
-            continue
-        if time.time() - inicio > 420:
-            break
+    # plano B: a IA da Cloudflare escreve a história (o cliente nem percebe)
+    try:
+        log('   Google sem resposta, usando o plano B (Cloudflare)')
+        return cf_texto(prompt)
+    except Exception as e:  # noqa: BLE001
+        log('   plano B falhou:', e)
+    if cota == -1:
+        raise RuntimeError('A chave da IA do Google foi recusada. Crie uma chave nova no Google AI Studio e cole no app (Conta > Ligar o robô).')
     if cota:
-        raise RuntimeError('A cota grátis da IA do Google acabou por hoje nessa chave. Tente de novo mais tarde (ela renova todo dia) ou crie outra chave no Google AI Studio.')
+        raise RuntimeError('A cota grátis da IA do Google acabou por hoje. Ela renova sozinha amanhã; tente de novo mais tarde.')
     raise RuntimeError('A IA do Google não respondeu agora (instabilidade do Google). Espere uns minutos e toque em Criar vídeo de novo.')
 
 
@@ -455,25 +504,57 @@ TOM = {'drama': 'dramático e envolvente', 'medo': 'baixo, tenso e misterioso', 
 ESTILOS_3D = ('curio3d', 'explica3d', 'ese3d', 'historia3d')
 
 
+VOZES_EDGE = {'Puck': ('pt-BR-AntonioNeural', '+0%', '+0Hz'), 'Kore': ('pt-BR-FranciscaNeural', '+0%', '+0Hz'),
+              'Charon': ('pt-BR-AntonioNeural', '-8%', '-6Hz'), 'Leda': ('pt-BR-ThalitaMultilingualNeural', '+6%', '+2Hz')}
+
+
+def tts_edge(texto, voz):
+    """Plano B da narração: vozes neurais pt-BR da Microsoft (grátis). Devolve PCM 24 kHz mono, igual ao do Google."""
+    nome, rate, pitch = VOZES_EDGE.get(voz, VOZES_EDGE['Puck'])
+    if IDIOMA == 'en':
+        nome = 'en-US-AndrewNeural' if voz in ('Puck', 'Charon') else 'en-US-AvaNeural'
+    subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'edge-tts'], check=True)
+    mp3, txt = SAIDA / 'voz_edge.mp3', SAIDA / 'voz_edge.txt'
+    txt.write_text(texto, encoding='utf-8')
+    subprocess.run([sys.executable, '-m', 'edge_tts', '--voice', nome, f'--rate={rate}', f'--pitch={pitch}', '--file', str(txt), '--write-media', str(mp3)], check=True, timeout=300)
+    r = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(mp3), '-f', 's16le', '-ar', '24000', '-ac', '1', '-'], check=True, capture_output=True)
+    return r.stdout
+
+
 def tts(texto, voz):
     corpo = {'contents': [{'parts': [{'text': texto}]}],
              'generationConfig': {'responseModalities': ['AUDIO'], 'speechConfig': {'voiceConfig': {'prebuiltVoiceConfig': {'voiceName': voz}}}}}
-    ultimo = None
-    for modelo in dict.fromkeys(modelos('tts')):
-        for t in range(4):
+    ultimo, inicio = None, time.time()
+    for modelo in list(dict.fromkeys(modelos('tts')))[:3] if env('GEMINI_API_KEY') else []:
+        for t in range(3):
+            if time.time() - inicio > 240:
+                break
             try:
-                bruto, _ = http(f'{GEM}/{modelo}:generateContent', corpo, {'Content-Type': 'application/json', 'x-goog-api-key': env('GEMINI_API_KEY')})
+                bruto, _ = http(f'{GEM}/{modelo}:generateContent', corpo, {'Content-Type': 'application/json', 'x-goog-api-key': env('GEMINI_API_KEY')}, timeout=180)
                 for p in json.loads(bruto)['candidates'][0]['content']['parts']:
                     if 'inlineData' in p:
                         return base64.b64decode(p['inlineData']['data'])
                 ultimo = 'resposta sem áudio'
             except urllib.error.HTTPError as e:
-                ultimo = f'{modelo}: HTTP {e.code} {e.read().decode(errors="replace")[:200]}'
+                txt = e.read().decode(errors='replace')
+                ultimo = f'{modelo}: HTTP {e.code} {txt[:200]}'
                 log('  ', ultimo)
-                if e.code in (429, 500, 503):
-                    time.sleep(40); continue
+                if e.code == 429:
+                    espera = _espera_429(txt)
+                    if espera is None:
+                        break
+                    time.sleep(espera); continue
+                if e.code in (500, 503):
+                    time.sleep(10); continue
+            except Exception as e:  # noqa: BLE001
+                ultimo = str(e); log('  ', ultimo)
             break
-    raise RuntimeError('Não consegui gravar a narração. ' + str(ultimo))
+    try:
+        log('   Google não gravou a voz, usando o plano B (voz Microsoft)')
+        return tts_edge(texto, voz)
+    except Exception as e:  # noqa: BLE001
+        log('   plano B da voz falhou:', e)
+    raise RuntimeError('Não consegui gravar a narração agora. Tente de novo em alguns minutos. ' + str(ultimo)[:120])
 
 
 def silencios(arq):
@@ -651,9 +732,12 @@ def montar():
 
 if __name__ == '__main__':
     etapa = sys.argv[1]
+    if (SAIDA / 'erro.txt').exists():   # uma etapa anterior já deu erro: pula (o motivo vai pra prévia)
+        log('pulando', etapa, 'por causa do erro anterior'); sys.exit(0)
     try:
         {'historia': historia, 'imagens': imagens, 'voz': voz, 'montar': montar}[etapa]()
     except Exception as e:  # noqa: BLE001
         (SAIDA / 'erro.txt').write_text(f'{etapa}: {e}', encoding='utf-8')
         log('ERRO:', e)
-        sys.exit(1)
+        # sai sem "falha" no GitHub: o cliente não recebe e-mail de "Run failed" e o app mostra o motivo
+        sys.exit(0)
