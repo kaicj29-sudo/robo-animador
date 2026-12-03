@@ -722,9 +722,11 @@ def montar():
         ass += f'Dialogue: 1,{_t(0)},{_t(tempos[-1]["fim"] + 1)},T,,0,0,0,,{perg.replace(chr(10), " ")}\n'
         (SAIDA / 'leg.ass').write_text(ass, encoding='utf-8')
     fontes = f":fontsdir={PASTA_FONTES}" if PASTA_FONTES.exists() else ''
-    vf = (';'.join(filtro) + f';[{ultimo}]' if filtro else '[0:v]') + f"ass={SAIDA / 'leg.ass'}{fontes}[vf]"
+    # faixa de cor "tv" (padrão de celular): yuvj420p/"pc" deixa a tela preta em alguns players
+    vf = (';'.join(filtro) + f';[{ultimo}]' if filtro else '[0:v]') + f"ass={SAIDA / 'leg.ass'}{fontes},scale=out_range=tv,format=yuv420p[vf]"
     subprocess.run(['ffmpeg', '-y', '-v', 'error', *entradas, '-i', str(SAIDA / 'voz.mp3'), '-filter_complex', vf,
                     '-map', '[vf]', '-map', f'{len(partes)}:a', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-pix_fmt', 'yuv420p',
+                    '-color_range', 'tv', '-profile:v', 'high', '-level', '4.1',
                     '-c:a', 'aac', '-b:a', '160k', '-shortest', '-movflags', '+faststart', str(SAIDA / 'video.mp4')], check=True)
     subprocess.run(['ffmpeg', '-y', '-v', 'error', '-ss', '0.8', '-i', str(SAIDA / 'video.mp4'), '-frames:v', '1', '-q:v', '3', str(SAIDA / 'capa.jpg')], check=True)
     log(f'vídeo pronto: {duracao(SAIDA / "video.mp4"):.1f}s')
