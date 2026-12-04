@@ -732,14 +732,33 @@ def montar():
     log(f'vídeo pronto: {duracao(SAIDA / "video.mp4"):.1f}s')
 
 
+def relatar(tipo, msg=''):
+    """Avisa o suporte do Animô (aba Suporte do painel): vídeo pronto ou erro. Nunca atrapalha o robô."""
+    try:
+        titulo = ''
+        if (SAIDA / 'historia.json').exists():
+            titulo = json.loads((SAIDA / 'historia.json').read_text(encoding='utf-8')).get('titulo', '')
+        corpo = json.dumps({'tipo': tipo, 'repo': os.environ.get('GITHUB_REPOSITORY', ''), 'id': os.environ.get('ID', ''),
+                            'tema': os.environ.get('TEMA', '')[:200], 'estilo': os.environ.get('ESTILO', ''),
+                            'titulo': str(titulo)[:120], 'msg': str(msg)[:400]}).encode()
+        req = urllib.request.Request('https://animador-automatico.pages.dev/api/relato', data=corpo, method='POST',
+                                     headers={'Content-Type': 'application/json', 'User-Agent': 'animo-robo'})
+        urllib.request.urlopen(req, timeout=10).read()
+    except Exception as e:  # noqa: BLE001
+        log('aviso ao suporte falhou (sem problema):', e)
+
+
 if __name__ == '__main__':
     etapa = sys.argv[1]
     if (SAIDA / 'erro.txt').exists():   # uma etapa anterior já deu erro: pula (o motivo vai pra prévia)
         log('pulando', etapa, 'por causa do erro anterior'); sys.exit(0)
     try:
         {'historia': historia, 'imagens': imagens, 'voz': voz, 'montar': montar}[etapa]()
+        if etapa == 'montar':
+            relatar('pronto')
     except Exception as e:  # noqa: BLE001
         (SAIDA / 'erro.txt').write_text(f'{etapa}: {e}', encoding='utf-8')
         log('ERRO:', e)
+        relatar('erro', f'{etapa}: {e}')
         # sai sem "falha" no GitHub: o cliente não recebe e-mail de "Run failed" e o app mostra o motivo
         sys.exit(0)
