@@ -550,7 +550,8 @@ NOVO = True   # liberado pra todos os robôs a pedido do Kaic (05/12)
 # No NOVO: curiosidade 3D vira imagens 3D de cinema; explicativos/histórias 3D usam o motor 3D com MODELOS DE VERDADE do banco.
 ESTILOS_3D = ('explica3d', 'ese3d', 'historia3d') if NOVO else ('curio3d', 'explica3d', 'ese3d', 'historia3d')
 ESTILOS_IMG_3D = ('curio3d',) if NOVO else ()
-MODELOS_URL = 'https://raw.githubusercontent.com/kaicj29-sudo/robo-animador/main/modelos/'
+# banco de modelos fica no branch "modelos" (fora do main: não pesa na cópia de cada cliente nem no checkout de cada vídeo)
+MODELOS_URL = 'https://raw.githubusercontent.com/kaicj29-sudo/robo-animador/modelos/'
 _CAT = None
 
 
@@ -570,13 +571,17 @@ def kit_modelos():
     if not cat:
         return ''
     grupos = {}
-    for nome, v in cat.items():
-        grupos.setdefault(v['cat'], []).append(f"{nome} ({v['pt']}{', anima' if v.get('anim') else ''})")
+    for nome, v in cat.items():   # nomes já descritivos (ex.: adjustable_wrench) vão sem tradução pra economizar texto
+        extra = [] if v.get('pt', '').lower().replace(' ', '_') == nome.lower() else [v.get('pt', '')]
+        if v.get('anim'):
+            extra.append('anima')
+        grupos.setdefault(v['cat'], []).append(nome + (f" ({', '.join(x for x in extra if x)})" if any(extra) else ''))
     linhas = '\n'.join(f'  {g}: ' + ', '.join(sorted(n)) for g, n in sorted(grupos.items()))
     return f'''MODELOS 3D PRONTOS (detalhados, bem melhores que caixa/cilindro: USE SEMPRE que existir um que represente o que a fala diz):
 - {{"tipo":"modelo","nome":"nome exato da lista","pos":[x,0,z],"rot":[0,graus,0],"escala":1,"anim":{{...}}}}  (já fica no tamanho real e apoiado no chão; "escala" aumenta/diminui; pessoas e animais "anima" aceitam anim "andar" (com "para"), "correr", "acenar", "pular", "sentar", "voar", "cair", "tremer")
 {linhas}
-Use caixa/cilindro/cano só para o que NÃO existe na lista (máquinas por dentro, canos, paredes em corte). Pessoas: prefira os modelos "homem/mulher (personagem)" a "boneco".'''
+Tamanho: os objetos vêm no tamanho REAL (uma ferramenta tem uns 30 cm). Quando um objeto pequeno é o assunto da fala, use "escala" de 3 a 8 e câmera perto ("dist" 3 a 5) pra ele aparecer grande; peças da categoria "peca" já vêm em destaque.
+Use caixa/cilindro/cano só para o que NÃO existe na lista (máquinas por dentro, paredes em corte). Pessoas: prefira os modelos "homem/mulher (personagem)" a "boneco".'''
 
 
 def baixar_modelos(nomes):

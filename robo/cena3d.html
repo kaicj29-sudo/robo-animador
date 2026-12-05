@@ -341,6 +341,9 @@ async function pecaModelo(o) {
   const caixa = new THREE.Box3().setFromObject(raiz), alt0 = Math.max(.01, caixa.max.y - caixa.min.y);
   const alvo = num(o.altura, ((window.MCAT || {})[o.nome] || {}).alt || 1.8) * Math.min(4, Math.max(.2, num(o.escala, 1)));
   raiz.scale.multiplyScalar(Math.min(40, alvo) / alt0);
+  // trava de segurança: peça fina com altura forçada (tábua, chapa) não pode virar um tapete gigante
+  const lim = num(o.limite, 14), dims = new THREE.Box3().setFromObject(raiz).getSize(new THREE.Vector3()), maior = Math.max(dims.x, dims.y, dims.z);
+  if (maior > lim) raiz.scale.multiplyScalar(lim / maior);
   const g = new THREE.Group(); g.add(raiz);
   const clips = raiz.animations || [];
   if (clips.length) {
