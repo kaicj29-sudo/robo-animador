@@ -256,6 +256,7 @@ Regras da cena 3D de cada fala ("spec"):
 - Pelo menos uma peça com "anim" em cada cena, mostrando a ação que a fala descreve (o elevador subindo, a água caindo, a engrenagem girando...).
 - Mantenha o mesmo cenário base entre as cenas seguidas, mudando o que acontece e o ângulo da câmera, pra parecer um vídeo contínuo.
 {KIT_3D}
+{kit_modelos() if NOVO else ''}
 Responda só em JSON: {{"titulo": str, "pergunta": str, "cenas": [{{"fala": str, "destaque": str, "spec": {{...cena...}}}}], "legenda": str}}
 ("destaque" é a palavra mais forte da fala; "legenda" é a legenda do post com 2 a 3 frases, um emoji, chamada pra comentar e 4 hashtags.)"""
     h = gemini_texto(prompt)
@@ -287,6 +288,7 @@ Regras da cena 3D de cada fala ("spec"):
 - 5 a 16 peças. Pelo menos um boneco com "anim" de atuação por cena. Use "balao" quando um personagem fala. Fundo e chão com cores que combinem com o lugar (sala, rua, quarto).
 {KIT_3D}
 {KIT_HIST}
+{kit_modelos() if NOVO else ''}
 Responda só em JSON: {{"titulo": str, "pergunta": str, "elenco": {{...}}, "cenas": [{{"fala": str, "destaque": str, "spec": {{...cena...}}}}], "legenda": str}}
 ("destaque" é a palavra mais forte da fala; "legenda": 2 a 3 frases, um emoji, chamada pra comentar e 4 hashtags.)"""
     h = gemini_texto(prompt)
@@ -336,13 +338,13 @@ Responda só em JSON: {{"titulo": str, "pergunta": str, "cenario": str, "cenas":
 
 def historia():
     tema, estilo = env('TEMA'), env('ESTILO', 'drama')
-    if estilo in MODO_3D and NOVO:
+    if estilo in ESTILOS_IMG_3D:
         n = CENAS_POR_DURACAO.get(env('DURACAO', '45s'), 7)
         h = historia_3d_img(tema, n, estilo)
         (SAIDA / 'historia.json').write_text(json.dumps(h, ensure_ascii=False, indent=1), encoding='utf-8')
         log('3D (imagens de cinema):', h.get('pergunta') or h['titulo'], '|', len(h['cenas']), 'cenas')
         return
-    if estilo in ('explica3d', 'ese3d', 'historia3d') and not NOVO:
+    if estilo in ('explica3d', 'ese3d', 'historia3d'):
         n = CENAS_POR_DURACAO.get(env('DURACAO', '45s'), 7)
         h = historia_conto3d(tema, n) if estilo == 'historia3d' else historia_explica(tema, n, estilo)
         (SAIDA / 'historia.json').write_text(json.dumps(h, ensure_ascii=False, indent=1), encoding='utf-8')
@@ -545,8 +547,50 @@ TOM = {'drama': 'dramático e envolvente', 'medo': 'baixo, tenso e misterioso', 
 # NOVO 3D (imagens 3D de cinema) + câmera com movimento: liberado primeiro só no robô do dono pra ele testar.
 # Pra liberar pra todos depois, troque NOVO por True.
 NOVO = os.environ.get('GITHUB_REPOSITORY', '').lower().split('/')[0] in ('kaicj29-sudo',)
-ESTILOS_3D = () if NOVO else ('curio3d', 'explica3d', 'ese3d', 'historia3d')
-ESTILOS_IMG_3D = ('curio3d', 'explica3d', 'ese3d', 'historia3d') if NOVO else ()
+# No NOVO: curiosidade 3D vira imagens 3D de cinema; explicativos/histórias 3D usam o motor 3D com MODELOS DE VERDADE do banco.
+ESTILOS_3D = ('explica3d', 'ese3d', 'historia3d') if NOVO else ('curio3d', 'explica3d', 'ese3d', 'historia3d')
+ESTILOS_IMG_3D = ('curio3d',) if NOVO else ()
+MODELOS_URL = 'https://raw.githubusercontent.com/kaicj29-sudo/robo-animador/main/modelos/'
+_CAT = None
+
+
+def catalogo_modelos():
+    """Catálogo do banco de modelos 3D (CC0): {nome: {pt, cat, alt, anim}}. Vazio se não der pra baixar."""
+    global _CAT
+    if _CAT is None:
+        try:
+            _CAT = json.loads(http(MODELOS_URL + 'catalogo.json', timeout=30)[0].decode())
+        except Exception as e:  # noqa: BLE001
+            log('   catálogo de modelos indisponível:', e); _CAT = {}
+    return _CAT
+
+
+def kit_modelos():
+    cat = catalogo_modelos()
+    if not cat:
+        return ''
+    grupos = {}
+    for nome, v in cat.items():
+        grupos.setdefault(v['cat'], []).append(f"{nome} ({v['pt']}{', anima' if v.get('anim') else ''})")
+    linhas = '\n'.join(f'  {g}: ' + ', '.join(sorted(n)) for g, n in sorted(grupos.items()))
+    return f'''MODELOS 3D PRONTOS (detalhados, bem melhores que caixa/cilindro: USE SEMPRE que existir um que represente o que a fala diz):
+- {{"tipo":"modelo","nome":"nome exato da lista","pos":[x,0,z],"rot":[0,graus,0],"escala":1,"anim":{{...}}}}  (já fica no tamanho real e apoiado no chão; "escala" aumenta/diminui; pessoas e animais "anima" aceitam anim "andar" (com "para"), "correr", "acenar", "pular", "sentar", "voar", "cair", "tremer")
+{linhas}
+Use caixa/cilindro/cano só para o que NÃO existe na lista (máquinas por dentro, canos, paredes em corte). Pessoas: prefira os modelos "homem/mulher (personagem)" a "boneco".'''
+
+
+def baixar_modelos(nomes):
+    pasta = PASTA_3D / 'modelos'; pasta.mkdir(parents=True, exist_ok=True)
+    cat = catalogo_modelos()
+    if cat:
+        (pasta / 'catalogo.json').write_text(json.dumps(cat, ensure_ascii=False), encoding='utf-8')
+    for n in sorted(set(nomes)):
+        if n not in cat or (pasta / f'{n}.json.gz').exists():
+            continue
+        try:
+            (pasta / f'{n}.json.gz').write_bytes(http(MODELOS_URL + f'{n}.json.gz', timeout=60)[0])
+        except Exception as e:  # noqa: BLE001
+            log('   modelo', n, 'falhou:', e)
 ARTE_3D = ('high quality 3D CGI render, cinematic animated movie quality, realistic materials and textures, '
            'volumetric lighting, dramatic depth of field, vivid colors, highly detailed, octane render')
 
@@ -737,6 +781,7 @@ def montar():
             plano['partes'].append({'cena': c.get('cena3d', 'espaco'), 'texto': c.get('texto3d', ''), 'dur': round(d, 3), 'seed': sum(map(ord, h['titulo'])) % 997 + i,
                                     'spec': c.get('spec'), 'saida': str(SAIDA / f'parte_{i:02d}.mp4')})
             partes.append((SAIDA / f'parte_{i:02d}.mp4', d))
+        baixar_modelos([o.get('nome', '') for pt in plano['partes'] for o in ((pt.get('spec') or {}).get('objetos') or []) if isinstance(o, dict) and o.get('tipo') == 'modelo'])
         (SAIDA / 'plano3d.json').write_text(json.dumps(plano, ensure_ascii=False), encoding='utf-8')
         subprocess.run(['node', str(PASTA_3D / 'cena3d.js'), str(SAIDA / 'plano3d.json')], cwd=PASTA_3D, check=True)
     # Movimento de câmera de verdade: zoom forte + deslize; fala longa ganha um 2º enquadramento (mais fechado) no meio,

@@ -1,7 +1,7 @@
 // Renderiza as cenas do estilo "Curiosidade 3D" quadro a quadro num Chrome sem tela e entrega um MP4 por cena.
 // Uso: node cena3d.js plano.json
 // plano.json: {"pasta": "...", "w": 720, "h": 1280, "fps": 30, "partes": [{"cena": "terra", "texto": "8 MIN", "dur": 5.2, "seed": 3, "saida": ".../parte_00.mp4"}]}
-const fs = require('fs'), path = require('path'), {spawn} = require('child_process');
+const fs = require('fs'), path = require('path'), zlib = require('zlib'), {spawn} = require('child_process');
 const puppeteer = require('puppeteer-core');
 
 function chrome() {
@@ -21,6 +21,14 @@ function chrome() {
   for (const [i, p] of plano.partes.entries()) {
     const ini = Date.now();
     await pg.goto('file://' + path.join(plano.pasta, 'cena3d.html') + `?w=${w}&h=${h}`, {waitUntil: 'load'});
+    // modelos 3D do banco usados nesta cena (baixados pelo gerar.py em <pasta>/modelos)
+    const nomes = [...new Set(((p.spec && p.spec.objetos) || []).filter((o) => o && o.tipo === 'modelo' && o.nome).map((o) => String(o.nome)))];
+    if (nomes.length) {
+      const MJ = {}, pastaM = path.join(plano.pasta, 'modelos');
+      for (const n of nomes) { try { MJ[n] = JSON.parse(zlib.gunzipSync(fs.readFileSync(path.join(pastaM, n + '.json.gz'))).toString()); } catch (e) { console.log('   modelo sem arquivo:', n); } }
+      let MCAT = {}; try { MCAT = JSON.parse(fs.readFileSync(path.join(pastaM, 'catalogo.json'), 'utf8')); } catch (e) {}
+      await pg.evaluate((mj, mc) => { window.MJ = mj; window.MCAT = mc; }, MJ, MCAT);
+    }
     const usada = await pg.evaluate((c, t, s, d, e) => window.setup(c, t, s, d, e), p.cena, p.texto || '', p.seed || i + 1, p.dur, p.spec || null);
     const n = Math.max(2, Math.round(p.dur * fps));
     const ff = spawn('ffmpeg', ['-y', '-v', 'error', '-f', 'image2pipe', '-framerate', String(fps), '-i', '-',

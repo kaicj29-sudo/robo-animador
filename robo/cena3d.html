@@ -314,6 +314,7 @@ function objeto(o) {
 }
 function animar(m, t, dur) {
   const a = m.userData.anim, u = m.userData;
+  if (u.mixer) u.mixer.setTime(t);   // animação do próprio modelo (andar, acenar...), quadro a quadro
   if (u.chama) m.children.forEach((k, i) => { if (k.isMesh) k.scale.set(1 + Math.sin(t * 13 + i) * .12, 1 + Math.sin(t * 17 + i * 2) * .2, 1); });
   if (u.gotas) u.gotas.forEach((d) => { const f = (d.userData.f + t * 1.3) % 1; d.position.set(d.userData.x * f * 2, -f * u.alt, d.userData.z * f * 2); });
   if (u.faiscas) u.faiscas.forEach((s, i) => { const f = (t * 2.2 + i / 12) % 1; const ang = i * 2.4; s.position.set(Math.cos(ang) * f * .9, Math.sin(ang) * f * .9 + .1, 0); s.material.opacity = 1 - f; });
@@ -332,12 +333,40 @@ function animar(m, t, dur) {
   if (a.tipo === 'virar') m.rotation.y = u.r0.y + e * num(a.graus, 180) * Math.PI / 180;
 }
 let ELENCO = null, HIST = false;
+// Modelos 3D de verdade (banco CC0 Kenney/Quaternius): window.MJ = {nome: json do three}, window.MCAT = {nome: {alt, anim}}
+const ANIM_MODELO = {andar: ['walk'], correr: ['run', 'sprint'], acenar: ['wave', 'yes', 'emote-yes'], pular: ['jump'], sentar: ['sit'], voar: ['fly', 'flying'], cair: ['death', 'die'], tremer: ['no', 'emote-no']};
+async function pecaModelo(o) {
+  const j = (window.MJ || {})[o.nome]; if (!j) return null;
+  const raiz = await new THREE.ObjectLoader().parseAsync(j);
+  const caixa = new THREE.Box3().setFromObject(raiz), alt0 = Math.max(.01, caixa.max.y - caixa.min.y);
+  const alvo = num(o.altura, ((window.MCAT || {})[o.nome] || {}).alt || 1.8) * Math.min(4, Math.max(.2, num(o.escala, 1)));
+  raiz.scale.multiplyScalar(Math.min(40, alvo) / alt0);
+  const g = new THREE.Group(); g.add(raiz);
+  const clips = raiz.animations || [];
+  if (clips.length) {
+    const tipo = (o.anim && o.anim.tipo) || '', quer = ANIM_MODELO[tipo] || ['idle'];
+    const clip = clips.find((c) => quer.some((q) => c.name.toLowerCase().split('|').pop() === q)) || clips.find((c) => /idle/i.test(c.name));
+    if (clip) { const mx = new THREE.AnimationMixer(raiz); mx.clipAction(clip).play(); g.userData.mixer = mx; }
+  }
+  return g;
+}
 CENAS.livre = async (txt, seed, dur, spec) => {
   novaCena(40); spec = spec || {}; ELENCO = spec.elenco || null; HIST = !!spec.historia;
   S.background = fundoGradiente(spec.fundo || '#2a6fb0', spec.fundo2 || '#0c1d33');
   S.add(new THREE.HemisphereLight(0xffffff, 0x445566, 1.4)); const sol = new THREE.DirectionalLight(0xffffff, 2.2); sol.position.set(4, 8, 6); S.add(sol);
   if (spec.chao !== false) { const ch = new THREE.Mesh(new THREE.BoxGeometry(14, .2, 9), lp(cor(spec.chao, '#8fd16a'))); ch.position.y = -.1; S.add(ch); }
-  const objs = []; (Array.isArray(spec.objetos) ? spec.objetos : []).slice(0, 24).forEach((o) => { try { const m = objeto(o || {}); if (m) { S.add(m); objs.push(m); } } catch (e) {} });
+  const objs = [];
+  for (const o of (Array.isArray(spec.objetos) ? spec.objetos : []).slice(0, 24)) {
+    try {
+      let m;
+      if (o && o.tipo === 'modelo') {
+        m = await pecaModelo(o);
+        if (m) { m.position.set(...v3(o.pos, [0, 0, 0])); const r = v3(o.rot, [0, 0, 0]); m.rotation.set(r[0] * Math.PI / 180, r[1] * Math.PI / 180, r[2] * Math.PI / 180);
+          m.userData.anim = o.anim || null; m.userData.p0 = m.position.clone(); m.userData.r0 = m.rotation.clone(); }
+      } else m = objeto(o || {});
+      if (m) { S.add(m); objs.push(m); }
+    } catch (e) { console.log('peça falhou', o && o.tipo, o && o.nome, e.message); }
+  }
   if (!objs.length) { const m = etiqueta(String(txt || '?').slice(0, 24)); m.position.set(0, 2, 0); m.scale.multiplyScalar(1.6); S.add(m); }
   const cam = spec.camera || {}; const alvo = new THREE.Vector3(...v3(cam.alvo, [0, 2, 0])), dist = HIST ? Math.min(30, Math.max(4.5, num(cam.dist, 8) * 1.25)) : Math.min(40, Math.max(13, num(cam.dist, 9) * 1.8)), el = num(cam.altura, 25) * Math.PI / 180, az0 = num(cam.lado, 20) * Math.PI / 180;
   const visW = 2 * dist * Math.tan(20 * Math.PI / 180) * (W / H);
