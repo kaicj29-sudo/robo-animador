@@ -546,7 +546,7 @@ TOM = {'drama': 'dramático e envolvente', 'medo': 'baixo, tenso e misterioso', 
        'explica3d': 'curioso e didático, como quem revela um segredo', 'ese3d': 'curioso, intrigado e animado', 'historia3d': 'contador de história envolvente, com suspense e humor'}
 # NOVO 3D (imagens 3D de cinema) + câmera com movimento: liberado primeiro só no robô do dono pra ele testar.
 # Pra liberar pra todos depois, troque NOVO por True.
-NOVO = os.environ.get('GITHUB_REPOSITORY', '').lower().split('/')[0] in ('kaicj29-sudo',)
+NOVO = True   # liberado pra todos os robôs a pedido do Kaic (05/12)
 # No NOVO: curiosidade 3D vira imagens 3D de cinema; explicativos/histórias 3D usam o motor 3D com MODELOS DE VERDADE do banco.
 ESTILOS_3D = ('explica3d', 'ese3d', 'historia3d') if NOVO else ('curio3d', 'explica3d', 'ese3d', 'historia3d')
 ESTILOS_IMG_3D = ('curio3d',) if NOVO else ()
